@@ -329,6 +329,7 @@ LAYOUT = """
             <a href="/risk-control?user={{ username }}&draw={{ draw_date|urlencode }}">🛡️ ควบคุมความเสี่ยง</a>
             <a href="/credits?user={{ username }}&draw={{ draw_date|urlencode }}">💳 เครดิต</a>
             <a href="/accounts?user={{ username }}&draw={{ draw_date|urlencode }}">📒 บัญชี/รับชำระ</a>
+            <a href="/noblock?user={{ username }}&draw={{ draw_date|urlencode }}">🔓 ไม่ใช้เลขอั้น</a>
             <a href="/dealer?user={{ username }}&draw={{ draw_date|urlencode }}">🎯 เจ้ามือรายย่อย</a>
             <a href="/mail-settings?user={{ username }}&draw={{ draw_date|urlencode }}">✉️ ตั้งค่าอีเมล</a>
             {% if role in ['Admin', 'Master Agent', 'Agent'] %}<a href="/integrations?user={{ username }}&draw={{ draw_date|urlencode }}">🔗 เชื่อมต่อแชท</a>{% endif %}
@@ -1729,7 +1730,7 @@ def _draft_prepare(c, user, draw, customer_info):
     rates, _src = common.get_rates(c, common.target_key(c_type, int(c_id)), lotto_name)
     if not rates:
         return None, back_to_buy(user, draw, customer_info, msg="ไม่พบเรตของผู้ซื้อรายนี้")
-    blocked = common.get_blocked_map_for(c, user, lotto_name, draw_clean)
+    blocked = common.get_blocked_map_for(c, user, lotto_name, draw_clean, c_type, int(c_id))
     return dict(rates=rates, blocked=blocked, camp=camp, c_id=int(c_id), c_type=c_type), None
 
 
@@ -1894,7 +1895,7 @@ def update_draft_item(id: int = Form(...), user: str = Form(...), draw: str = Fo
             return back_to_buy(user, draw, selected, msg="ไม่พบเรตของผู้ซื้อรายนี้")
         kind = "3d" if "3ตัว" in t_type else ("2d" if "2ตัว" in t_type else "run")
         d = round(amount * common.disc_pct(rates, kind) / 100.0, 2)
-        st = common.get_blocked_map_for(c, user, lotto_name, draw_clean).get(num, "ปกติ")
+        st = common.get_blocked_map_for(c, user, lotto_name, draw_clean, ctype, int(cid)).get(num, "ปกติ")
         if st == "ปิดรับ":
             return back_to_buy(user, draw, selected, msg=f"เลข {num} ปิดรับ")
         c.execute("UPDATE TempDraft SET num=%s, amt_teng=%s, discount=%s, net=%s, status=%s WHERE id=%s AND username=%s",
@@ -1955,7 +1956,7 @@ def confirm_bill(request: Request, user: str = Form(...), draw: str = Form(...),
             return back_to_buy(user, draw, customer_info, msg="ไม่มีรายการในโพยร่าง")
 
         # 3) เช็คเลขอั้นซ้ำอีกครั้ง
-        blocked = common.get_blocked_map_for(c, user, lotto_name, draw_clean)
+        blocked = common.get_blocked_map_for(c, user, lotto_name, draw_clean, c_type, int(c_id))
         closed_now = sorted({d[1] for d in drafts if blocked.get(d[1]) == "ปิดรับ"})
         if closed_now:
             return back_to_buy(user, draw, customer_info, msg="มีเลขที่เพิ่งปิดรับ กรุณาลบก่อน: " + ", ".join(closed_now))
@@ -2032,8 +2033,8 @@ def results_page(user: str, draw: str, msg: str = None):
         total_net = float(sales_res[1] or 0) if sales_res and sales_res[1] else 0.0
 
         winners, total_payout = [], 0.0
-        c.execute("SELECT customer_name, username, num, type, amount, payout_rate FROM Transactions WHERE (draw_date = %s OR draw_date ILIKE %s)", (draw_clean, f"%{draw_clean}%"))
-        for cname, uname, num, ttype, amt, rate in c.fetchall():
+        c.execute("SELECT customer_name, username, num, type, amount, payout_rate, COALESCE(status,'') FROM Transactions WHERE (draw_date = %s OR draw_date ILIKE %s)", (draw_clean, f"%{draw_clean}%"))
+        for cname, uname, num, ttype, amt, rate, rstatus in c.fetchall():
             amt_val, rate_val = float(amt or 0), float(rate or 0)
             clean_num, clean_type = str(num).strip(), str(ttype).strip()
             is_winner = False
@@ -2045,7 +2046,7 @@ def results_page(user: str, draw: str, msg: str = None):
             elif clean_type == "วิ่งล่าง" and bottom_2 and clean_num in list(bottom_2): is_winner = True
             
             if is_winner:
-                if clean_num in half_pay_numbers: rate_val = rate_val / 2.0
+                if (clean_num in half_pay_numbers or rstatus == "จ่ายครึ่ง") and rstatus != common.NOBLOCK_STATUS: rate_val = rate_val / 2.0
                 payout = amt_val * rate_val
                 winners.append((cname, uname, clean_num, clean_type, amt_val, rate_val, payout))
                 total_payout += payout
@@ -2832,6 +2833,34 @@ async def mail_settings_save(request: Request):
                 return RedirectResponse(url="/login", status_code=303)
             ok, text = common.mail_settings_apply(c, me, form)
         return RedirectResponse(url="/mail-settings?" + urlencode({"user": user, "draw": draw, ("msg" if ok else "error"): text}), status_code=303)
+    except Exception as e: return route_error(e)
+
+
+@app.get("/noblock", response_class=HTMLResponse)
+def noblock_page(user: str, draw: str = "ไม่ใช้เลขอั้น", msg: str = None, error: str = None):
+    try:
+        with common.db() as conn:
+            c = conn.cursor()
+            me = common.get_user(c, user)
+            if not me:
+                return RedirectResponse(url="/login", status_code=303)
+            inner = common.render_noblock(c, me, "/noblock/save", {"user": user, "draw": draw})
+        return Template(LAYOUT).render(username=user, role=me["role"], draw_date=draw, content=inner, msg=msg, error=error, current_close_time=None)
+    except Exception as e: return route_error(e)
+
+
+@app.post("/noblock/save")
+async def noblock_save_post(request: Request):
+    form = await request.form()
+    user, draw = str(form.get("user", "")), str(form.get("draw", "ไม่ใช้เลขอั้น"))
+    try:
+        with common.db() as conn:
+            c = conn.cursor()
+            me = common.get_user(c, user)
+            if not me:
+                return RedirectResponse(url="/login", status_code=303)
+            ok, text = common.noblock_save(c, me, form)
+        return RedirectResponse(url="/noblock?" + urlencode({"user": user, "draw": draw, "msg": text}), status_code=303)
     except Exception as e: return route_error(e)
 
 
