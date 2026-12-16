@@ -674,7 +674,6 @@ BUY_CONTENT = r"""<style>
 </style>
 <div class="row">
     <div class="col-lg-8">
-        <div class="mb-2 text-end"><a class="btn btn-outline-danger btn-sm fw-bold" href="/cancel-bills?user={{ username }}&draw={{ draw_date|urlencode }}">🗑️ ยกเลิกบิล</a> <a class="btn btn-outline-secondary btn-sm" href="/action-log?user={{ username }}&draw={{ draw_date|urlencode }}">📋 รายงานการกระทำ</a></div>
         <div class="card shadow p-4 mb-3">
             {{ book_banner|safe }}
             <form id="custForm" method="GET" action="/buy">
@@ -828,7 +827,11 @@ async function impGo(){
         </div>
 
         <div class="card shadow p-3 bg-white mb-4 border">
-            <h5 class="text-center fw-bold mb-3">รายการล่าสุด</h5>
+            <h5 class="text-center fw-bold mb-2">รายการล่าสุด</h5>
+            <div class="d-flex gap-2 justify-content-center mb-3">
+                <a class="btn btn-danger btn-sm fw-bold" href="/cancel-bills?user={{ username }}&draw={{ draw_date|urlencode }}">🗑️ ยกเลิกบิล</a>
+                <a class="btn btn-outline-secondary btn-sm" href="/action-log?user={{ username }}&draw={{ draw_date|urlencode }}">📋 รายงานการกระทำ</a>
+            </div>
             <div class="table-responsive" style="max-height: 400px; overflow-y: auto;">
                 <table class="table table-sm table-bordered text-center align-middle" style="font-size: 0.8rem;">
                     <thead class="table-dark">
@@ -1684,13 +1687,13 @@ def buy_page(user: str, draw: str, selected: str = None, msg: str = None):
             if acct:
                 credit = {"balance": common.credit_balance(c, acct[0], acct[1]), "name": common.get_target_name(c, acct[0], acct[1]) or "",
                           "who": "ของผู้ซื้อ" if acct == (c_type, int(c_id)) else "ของคุณ"}
+        _sel = parse_selected(selected)
+        book_banner = common.book_banner(c, me_row, _sel[2], int(_sel[0]), f"/dealer?user={user}&draw={draw}") if _sel else ""
         conn.close()
         
         b_closed, b_3d, b_2d = get_blocked_display_data(draw_clean, lotto_name_for_bill)
         close_t = get_current_campaign_close_time(draw_clean, lotto_name_for_bill)
         curr_time = get_thai_time().strftime("%d/%m/%Y %H:%M")
-        _sel = parse_selected(selected)
-        book_banner = common.book_banner(c, me_row, _sel[2], int(_sel[0]), f"/dealer?user={user}&draw={draw}") if _sel else ""
         content = Template(BUY_CONTENT).render(username=user, draw_date=draw, draw_date_clean=draw_clean, customers=all_targets, selected_target_raw=selected, drafts=drafts, draft_totals={"sum_amt": sum_amt, "sum_disc": sum_disc, "sum_net": sum_net}, block_closed=b_closed, block_3d=b_3d, block_2d=b_2d, recent_transactions=recent_transactions, lotto_name_for_bill=lotto_name_for_bill, customer_name_for_bill=customer_name_for_bill, preview_bill_no=preview_bill_no, preview_time=curr_time, draft_rows=draft_rows, dtot=dtot, credit=credit, book_banner=book_banner)
         return Template(LAYOUT).render(username=user, role=role, draw_date=draw, content=content, msg=msg, current_close_time=close_t)
     except Exception as e: return route_error(e)
